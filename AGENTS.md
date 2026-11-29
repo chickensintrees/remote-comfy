@@ -35,6 +35,7 @@ time or money. Read this file fully before you spend a GPU-minute.
 | `pod/launch-sharded.sh` | **pod** | one ComfyUI per GPU, shard a batch harness across them |
 | `pod/hold-busy.sh` | **pod** | keep the watchdog's busy-lock fresh while a job runs |
 | `pod/check-gpu-load.sh` | laptop → pod | fail if any GPU loaded its model only *partially* |
+| `pod/rc_nodes/` | **pod** | our ComfyUI nodes: `SaveImage16` (16-bit depth PNG), `SaveMasks` (empty batch saves nothing instead of aborting the graph); provision installs them |
 | `local/sync-outputs.sh` | laptop | pull outputs back continuously while a batch runs |
 | `skills/remote-comfy/SKILL.md` | — | Claude Code skill; install with `scripts/install-skill.sh` |
 | `examples/` | — | a shard-aware batch harness and a minimal workflow |

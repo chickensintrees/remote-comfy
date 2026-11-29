@@ -54,6 +54,7 @@ a bad draw, so terminate and redraw.
 
 ```bash
 scp -P <port> pod/*.sh remote_comfy/autostop.py remote_comfy/comfy_client.py root@<ip>:/workspace/
+scp -r -P <port> pod/rc_nodes root@<ip>:/workspace/      # SaveImage16 + SaveMasks, installed by provision
 ssh -p <port> root@<ip> 'nohup setsid bash /workspace/provision-comfyui.sh flux2 \
     > /workspace/prov.log 2>&1 </dev/null & disown'
 printf '%s\n' "$RUNPOD_API_KEY" | ssh -p <port> root@<ip> 'read -r K; RUNPOD_API_KEY=$K \

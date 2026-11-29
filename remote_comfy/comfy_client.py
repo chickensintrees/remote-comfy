@@ -14,7 +14,7 @@ here cares which. See the `remote-comfy` skill for renting/pausing the box.
 
 Stdlib only (works on the pod too). Every call retries transient errors.
 """
-import json, mimetypes, os, time, urllib.error, urllib.parse, urllib.request, uuid
+import json, mimetypes, os, re, time, urllib.error, urllib.parse, urllib.request, uuid
 
 
 class Comfy:
@@ -110,6 +110,49 @@ class Comfy:
             if st.get("completed"):
                 return []
         raise TimeoutError("workflow did not finish in %d min" % wait_min)
+
+
+SAM_NODES = ("SAM3_Detect", "SAM3_VideoTrack")
+_COUNTED = re.compile(r":\s*\d+\s*$")
+
+
+def lint(workflow):
+    """Problems a graph will hit on the server that cost a rerun when found late. [] = none.
+
+    - A SAM 3.1 text prompt class without ":N" returns ONE object (live, 2026-11-29: every
+      per-frame "person" matte held one person, every screen mask one screen). Write the
+      count, ":1" included when one object is what you mean.
+    - SAM masks fed to core SaveImage: an empty batch (class not found) raises there and
+      aborts the rest of the graph. Save masks with SaveMasks (pod/rc_nodes).
+    """
+    out = []
+    for nid, n in workflow.items():
+        if n.get("class_type") not in SAM_NODES:
+            continue
+        cond = (n.get("inputs") or {}).get("conditioning")
+        if isinstance(cond, list) and str(cond[0]) in workflow:
+            src = workflow[str(cond[0])]
+            text = (src.get("inputs") or {}).get("text", "")
+            if isinstance(text, str):
+                bare = [p.strip() for p in text.split(",") if p.strip() and not _COUNTED.search(p)]
+                if bare:
+                    out.append("node %s (%s): SAM prompt %r has no :N count, so it returns ONE object; "
+                               "write e.g. %r" % (nid, n["class_type"], ", ".join(bare), bare[0] + ":8"))
+    feeds = {}
+    for nid, n in workflow.items():
+        for v in (n.get("inputs") or {}).values():
+            if isinstance(v, list) and len(v) == 2 and str(v[0]) in workflow:
+                feeds.setdefault(str(v[0]), []).append(nid)
+    for nid, n in workflow.items():
+        if n.get("class_type") not in SAM_NODES:
+            continue
+        for mid in feeds.get(nid, []):
+            if workflow[mid].get("class_type") == "MaskToImage":
+                for sid in feeds.get(mid, []):
+                    if workflow[sid].get("class_type") == "SaveImage":
+                        out.append("node %s: SAM masks reach core SaveImage (node %s), which raises on an empty "
+                                   "batch and aborts the graph; use SaveMasks from pod/rc_nodes" % (nid, sid))
+    return out
 
 
 # ---- Comfy Cloud ---------------------------------------------------------------
