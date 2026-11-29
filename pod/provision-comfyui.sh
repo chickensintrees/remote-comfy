@@ -39,6 +39,10 @@ for r in kijai/ComfyUI-WanVideoWrapper kijai/ComfyUI-KJNodes Kosinkadink/ComfyUI
   d=$(basename "$r"); [ -d "$d" ] || git clone --quiet --depth 1 "https://github.com/$r"
   [ -f "$d/requirements.txt" ] && pip install -q -r "$d/requirements.txt" || true
 done
+# remote-comfy's own nodes (SaveImage16, SaveMasks): `scp -r pod/rc_nodes` to /workspace first.
+# Installed BEFORE ComfyUI starts: a running ComfyUI rejects a node copied in later
+# (missing_node_type) until it is restarted (2026-11-29).
+[ -d /workspace/rc_nodes ] && cp -r /workspace/rc_nodes/. . && echo "rc_nodes installed: $(ls /workspace/rc_nodes)"
 cd /workspace/ComfyUI
 
 # --- torch TRIO, always together, pinned AFTER nodes -----------------------------
