@@ -8,11 +8,46 @@
 #
 # Arg 1 = model set: wan | qwen | flux | kontext | 3d | none   (space separated, e.g. "qwen flux")
 # Then:  python3 /workspace/autostop.py --pod-id <id> --idle-min 90   (cost guard)
+#
+#   bash provision-comfyui.sh --pick-torch    # dry run: print the torch CUDA build this pod gets
 set -u
+
+# --- which CUDA build of torch: chosen by GPU arch and host driver ----------------
+# Blackwell (compute capability 10.x: B200, B300; 12.x: RTX 5090, RTX PRO 6000) has NO
+# kernels in the cu126 wheels: torch imports fine, then the first CUDA op dies with
+# "no kernel image is available for execution on the device". cu128 is the first build
+# with sm_100/sm_120 (B300 is sm_103, which runs sm_100 code); cu130 is the build PyPI
+# ships for torch 2.14. A cu13x wheel needs a host driver that reports CUDA >= 13.0.
+# Ampere/Ada/Hopper stay on cu126, the build verified on them. Override: TORCH_CUDA=cu130.
+ver_ge(){ awk -v a="$1" -v b="$2" 'BEGIN{split(a,x,".");split(b,y,".");
+          exit !(x[1]+0>y[1]+0 || (x[1]+0==y[1]+0 && x[2]+0>=y[2]+0))}'; }
+pick_torch_cuda(){
+  if [ -n "${TORCH_CUDA:-}" ]; then echo "$TORCH_CUDA"; return; fi
+  cc=$(nvidia-smi --query-gpu=compute_cap --format=csv,noheader 2>/dev/null | head -1 | tr -d ' \r')
+  drv=$(nvidia-smi 2>/dev/null | grep -o 'CUDA Version: *[0-9.]*' | head -1 | grep -o '[0-9.]*$')
+  major=${cc%%.*}
+  case "$major" in ''|*[!0-9]*) echo cu126; return ;; esac   # no GPU seen: the verify step fails loudly
+  if [ "$major" -lt 10 ]; then echo cu126
+  elif ver_ge "${drv:-0}" 13.0; then echo cu130
+  elif ver_ge "${drv:-0}" 12.8; then echo cu128
+  else echo "unsupported: compute capability $cc (Blackwell) needs a driver with CUDA >= 12.8; this host's reports ${drv:-none}"
+  fi; }
+if [ "${1:-}" = "--pick-torch" ]; then pick_torch_cuda; exit 0; fi
+
 SETS="${*:-none}"
 LOCK=/workspace/.busy
 touch "$LOCK"                    # watchdog must NOT stop the pod mid-provision
 trap 'rm -f "$LOCK"' EXIT        # ...but always release, even on failure
+
+# Pick BEFORE any download: a host whose driver is too old for its GPU fails in seconds,
+# not after 20 minutes of model downloads.
+TORCH_CUDA=$(pick_torch_cuda)
+case "$TORCH_CUDA" in unsupported*)
+  echo "PROVISION_FAILED: $TORCH_CUDA. Terminate this pod and create one on another host."
+  exit 1 ;;
+esac
+export TORCH_CUDA
+echo "== torch CUDA build for this pod: $TORCH_CUDA =="
 
 export HF_HOME=/workspace/.hf HF_HUB_DISABLE_XET=1 HF_HUB_ENABLE_HF_TRANSFER=1
 cd /workspace
@@ -47,20 +82,34 @@ cd /workspace/ComfyUI
 # a stale ABI -> ComfyUI dies at import with "libtorchaudio.so: undefined symbol".
 # >= 2.7 since 2026-10: ComfyUI pins comfy-kitchen, whose custom ops use list[int]
 # annotations torch 2.6 rejects ("infer_schema ... unsupported type list[int]").
-# This trio verified on an RTX 4090 pod (driver CUDA 13.2), 2026-10-20.
-echo "== torch trio (pinned after custom nodes) =="
-pip install -q torch==2.14.0 torchvision==0.29.1 torchaudio==2.11.0 \
-    --index-url https://download.pytorch.org/whl/cu126
-python3 - <<'PY'
-import sys, torch, torchvision, torchaudio   # all three MUST import or ComfyUI won't boot
+# This trio verified on an RTX 4090 pod (driver CUDA 13.2, cu126), 2026-10-20. The same
+# versions are published per CUDA build; TORCH_CUDA (picked above) chooses which.
+echo "== torch trio $TORCH_CUDA (pinned after custom nodes) =="
+pip install -q torch==2.14.0 torchvision==0.29.1 torchaudio==2.11.0 --index-url "https://download.pytorch.org/whl/$TORCH_CUDA" \
+  || { echo "PROVISION_FAILED: pip could not install the torch trio from the $TORCH_CUDA index"; exit 1; }
+python3 - <<'PY' || { echo "PROVISION_FAILED: the torch check above failed"; exit 1; }
+import os, sys, torch, torchvision, torchaudio   # all three MUST import or ComfyUI won't boot
 def cu(v):                                    # "2.6.0+cu124" -> "cu124"
     return v.split("+")[1] if "+" in v else "none"
 print("torch", torch.__version__, "| vision", torchvision.__version__, "| audio", torchaudio.__version__)
 # THE INVARIANT IS AGREEMENT, not a specific variant (2026-07-26).
 bad = {cu(torch.__version__), cu(torchaudio.__version__), cu(torchvision.__version__)}
 assert len(bad) == 1, "CUDA VARIANT MISMATCH %s - a custom node re-resolved torch; re-pin the trio" % bad
+got = bad.pop()
+assert got == os.environ["TORCH_CUDA"], "torch is %s, this pod needs %s - pip kept another build" % (
+    got, os.environ["TORCH_CUDA"])
 assert torch.cuda.is_available(), "CUDA not visible"
-print("cuda variants agree:", bad.pop(), "| gpu:", torch.cuda.get_device_name(0))
+cap = torch.cuda.get_device_capability(0)
+print("cuda variants agree:", got, "| gpu:", torch.cuda.get_device_name(0),
+      "| sm_%d%d" % cap, "| build archs:", " ".join(torch.cuda.get_arch_list()))
+# is_available() is True even when the build has no kernels for this GPU (Blackwell on
+# cu126); only a real kernel launch proves it. bf16 matmul is what the samplers run.
+try:
+    x = torch.randn(256, 256, device="cuda", dtype=torch.bfloat16)
+    (x @ x).float().sum().item(); torch.cuda.synchronize()
+except RuntimeError as e:
+    sys.exit("NO KERNELS FOR THIS GPU (sm_%d%d) in torch %s: %s" % (cap + (torch.__version__, e)))
+print("a bf16 matmul ran on the GPU")
 import comfy_kitchen   # ComfyUI imports it at startup; a too-old torch fails HERE, loudly
 print("comfy_kitchen imports")
 PY
