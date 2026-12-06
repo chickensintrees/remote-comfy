@@ -904,6 +904,53 @@ def main():
     check(tv is not None and (int(tv.group(1)), int(tv.group(2))) >= (2, 7),
           "torch pin is >= 2.7 (comfy-kitchen custom ops need PEP 585 list[int] schemas)")
     check("import comfy_kitchen" in prov, "provision import-verifies comfy_kitchen before launch")
+
+    # --- LESSON (2026-12-06): the trio was hard-pinned to the cu126 index, which has no
+    # kernels for Blackwell (B200/B300 sm_100/103, RTX 5090/PRO 6000 sm_120). torch imports
+    # and is_available() is True; the first real op dies "no kernel image is available".
+    # The CUDA build is now picked from the GPU's compute capability and the host driver.
+    pip_line = line
+    check("whl/$TORCH_CUDA" in pip_line and "whl/cu1" not in pip_line,
+          "the torch trio's CUDA build is picked per pod, not hard-coded")
+    check("os.environ[\"TORCH_CUDA\"]" in prov and "pip kept another build" in prov,
+          "provision asserts torch is the CUDA build it picked")
+    check("torch.cuda.synchronize()" in prov and "NO KERNELS FOR THIS GPU" in prov,
+          "provision launches a real CUDA kernel (is_available() is True even with no kernels)")
+    i_pick, i_lock, i_clone = (prov.find('if [ "${1:-}" = "--pick-torch" ]'), prov.find('touch "$LOCK"'),
+                               prov.find("git clone"))
+    i_fail = prov.find("unsupported*)")
+    check(0 <= i_pick < i_lock and 0 <= i_fail < i_clone,
+          "--pick-torch exits before touching /workspace; a too-old driver fails before any download")
+    if i_pick >= 0:
+        import subprocess
+        fake = ('nvidia-smi(){ [ "$FAKE_CC" = none ] && return 9; case "$*" in *query-gpu*) '
+                'printf "%s\\n%s\\n" "$FAKE_CC" "$FAKE_CC";; *) echo "| NVIDIA-SMI 580.95.05  '
+                'Driver Version: 580.95.05  CUDA Version: $FAKE_DRV  |";; esac; }; export -f nvidia-smi; '
+                'bash "$PROV" --pick-torch')
+        want = [("8.6", "12.4", "", "cu126"),      # A40 on an old driver
+                ("8.9", "13.2", "", "cu126"),      # L40S / 4090: the verified build
+                ("9.0", "13.0", "", "cu126"),      # H100
+                ("10.0", "12.8", "", "cu128"),     # B200 on an R570 driver
+                ("10.3", "13.0", "", "cu130"),     # B300
+                ("12.0", "13.2", "", "cu130"),     # RTX 5090 / RTX PRO 6000
+                ("12.0", "12.4", "", "unsupported"),
+                ("none", "none", "", "cu126"),     # no GPU seen; the verify step fails instead
+                ("10.3", "13.0", "cu129", "cu129")]  # TORCH_CUDA overrides the pick
+        got = []
+        for cc, drv, override, exp in want:
+            env = dict(os.environ, FAKE_CC=cc, FAKE_DRV=drv, PROV=prov_path.replace("\\", "/"))
+            env.pop("TORCH_CUDA", None)
+            if override:
+                env["TORCH_CUDA"] = override
+            try:
+                out = subprocess.run(["bash", "-c", fake], capture_output=True, text=True,
+                                     timeout=30, env=env).stdout.strip()
+            except Exception as e:
+                out = str(e)
+            if not out.startswith(exp):
+                got.append("cc %s drv %s -> %r, want %s" % (cc, drv, out[:40], exp))
+        check(not got, "provision picks cu126 for Ampere/Ada/Hopper and cu128/cu130 for Blackwell %s"
+              % (got[:3] or ""))
     launch = prov[prov.find("# --- launch"):]
     check("curl -" not in launch and "urllib.request" in launch,
           "readiness is polled with python, not curl (the pod image has no curl)")

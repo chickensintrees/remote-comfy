@@ -92,7 +92,7 @@ whether every output folder has reached your machine.
 | `remote_comfy/gallery.py` | your machine | It makes one page of a run's images, video and audio, so you can look through a big batch in your browser. |
 | `remote_comfy/catalog.py` | your machine | It lists current open models by task with the files ComfyUI loads, and checks the catalogue against Hugging Face again. |
 | `remote_comfy/autostop.py` | pod | It is the watchdog that stops or terminates the pod when ComfyUI goes idle. |
-| `pod/provision-comfyui.sh` | pod | It installs ComfyUI, custom nodes and model sets (`wan`, `qwen`, `flux`, `flux2`, `kontext`, `3d`) in an order that keeps torch and CUDA consistent. |
+| `pod/provision-comfyui.sh` | pod | It installs ComfyUI, custom nodes and model sets (`wan`, `qwen`, `flux`, `flux2`, `kontext`, `3d`) in an order that keeps torch and CUDA consistent, with the torch CUDA build picked for the GPU, Blackwell included. |
 | `pod/launch-sharded.sh` | pod | It starts one ComfyUI per GPU and splits a batch across them. |
 | `pod/hold-busy.sh` | pod | It keeps the pod awake while a long job that is not ComfyUI runs, and lets go when the job ends. |
 | `local/sync-outputs.sh` | your machine | It pulls results home while a batch runs, checks every file, and tells the watchdog which folders are safe. |

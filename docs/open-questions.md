@@ -28,6 +28,15 @@ When you settle one, move the result into a test plus `docs/traps.md` (or a
   catalogue points at renamed repos (old names 307-redirect) and int8_convrot files; the
   built-in `flux`/`wan`/`qwen` provision sets still use the old repo names. `hf download`
   is expected to follow the redirect but has not been watched doing it.
+- **Blackwell provisioning has not run on a live Blackwell pod.** The pick is tested
+  offline against faked `nvidia-smi` output (cc 10.0/10.3/12.0), and PyPI's torch 2.14.0
+  is a CUDA 13.0 build, but nobody has yet watched a B200, B300 or RTX 5090 pod install
+  the cu130 trio, pass the matmul check and render. Also unverified: that the PyTorch
+  index still publishes 2.14.0 for **cu128** (the pick for drivers reporting 12.8/12.9;
+  pip failing there now prints `PROVISION_FAILED`), that the WanVideoWrapper, KJNodes and
+  VHS requirements leave a cu130 torch alone, and that RunPod places the default
+  `runpod/pytorch:2.4.0 ... cuda12.4.1` image on Blackwell hosts. Do not quote a B300
+  throughput or cost until a run has measured one.
 - **What a Comfy Cloud job costs, and how it compares with a pod.** The client ran live on
   2026-11-20 (two 5-second cutouts), but no per-job cost or long-batch throughput has been
   measured, and the 1-to-5 concurrent-job limits have not been hit. See
