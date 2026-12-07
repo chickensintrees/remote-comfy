@@ -904,6 +904,42 @@ def main():
     check(tv is not None and (int(tv.group(1)), int(tv.group(2))) >= (2, 7),
           "torch pin is >= 2.7 (comfy-kitchen custom ops need PEP 585 list[int] schemas)")
     check("import comfy_kitchen" in prov, "provision import-verifies comfy_kitchen before launch")
+    # --- LESSON (2026-12-07): cu126 builds stop at Hopper, so Blackwell was ruled out of every
+    # run. The CUDA variant follows the GPU's compute capability; run the real block against a
+    # fake nvidia-smi. see: decisions/2026-12-07-blackwell-torch.md
+    vblk = prov[prov.find("# --- torch cuda variant ---"):prov.find("# --- end torch cuda variant ---")]
+    check('--index-url "https://download.pytorch.org/whl/$TCU"' in prov,
+          "the torch trio installs from the variant the GPU picked")
+
+    def variant(cc, override=None):
+        import subprocess
+        # a shell function shadows any real nvidia-smi (a PATH stub broke on Windows drive paths)
+        body = "return 9" if cc is None else "printf '%s\\n'" % cc
+        env = dict(os.environ)
+        env.pop("TORCH_CU", None)
+        if override:
+            env["TORCH_CU"] = override
+        script = 'nvidia-smi(){ %s; }\n%s\necho "TCU=$TCU"' % (body, vblk)
+        try:
+            r = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=30, env=env)
+            return [l[4:] for l in r.stdout.splitlines() if l.startswith("TCU=")][-1:] or [r.stderr.strip()]
+        except Exception as e:
+            return [str(e)]
+    got = {cc: variant(cc) for cc in ("8.9", "9.0", "10.0", "10.3", "12.0", "8.6\n10.3")}
+    check(vblk and got == {"8.9": ["cu126"], "9.0": ["cu126"], "10.0": ["cu130"], "10.3": ["cu130"],
+                           "12.0": ["cu130"], "8.6\n10.3": ["cu126"]},
+          "Ada/Hopper get cu126, Blackwell (B200, B300, RTX PRO 6000) gets cu130 %s" % got)
+    check(variant(None) == ["cu126"], "no readable compute capability falls back to cu126, loudly")
+    check(variant("10.3", "cu132") == ["cu132"], "TORCH_CU overrides the GPU's choice")
+    tchk = prov[prov.find("# --- end torch cuda variant ---"):prov.find("# --- models")]
+    check("PROVISION_FAILED: torch check" in tchk and "exit 1" in tchk,
+          "a failed torch check stops the provision before the model downloads")
+    check("get_device_capability" in tchk and "@ x" in tchk and "* 2 - 1" in tchk,
+          "the torch check launches torch's own kernels and a cuBLAS matmul on the card")
+    # LESSON (2026-12-07, live B300): the card is sm_103, the cu130 build lists only sm_100, and
+    # its kernels run. An exact match against get_arch_list() would fail a working build.
+    check(not re.search(r"assert\s+arch\s+in\s+archs", tchk),
+          "the torch check proves kernels by running them, not by matching the arch list (B300 = sm_103)")
     launch = prov[prov.find("# --- launch"):]
     check("curl -" not in launch and "urllib.request" in launch,
           "readiness is polled with python, not curl (the pod image has no curl)")

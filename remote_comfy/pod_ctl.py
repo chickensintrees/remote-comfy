@@ -191,9 +191,8 @@ def cmd_balance(a):
 
 def cmd_availability(a):
     """GPUs with >= --min-vram GB that RunPod reports in stock for pods, cheapest first, with
-    the data centres that have them. Match GPU arch to the image: Ada/Ampere/Hopper (L40S,
-    RTX 6000 Ada, 4090, A40, H100) for CUDA 12.x images; Blackwell (RTX PRO 6000, 5090, B200)
-    needs CUDA 12.8+ and torch 2.7+, which provision-comfyui.sh does not install."""
+    the data centres that have them. provision-comfyui.sh picks the torch build from the card:
+    cu126 for Ampere/Ada/Hopper, cu130 for Blackwell (B200, B300, RTX PRO 6000, 5090)."""
     q = urllib.parse.urlencode({"include": "AVAILABILITY", "product": "POD",
                                 "count": a.gpu_count, "cloud": "SECURE"})
     gpus = req("GET", "/catalog/gpus?" + q).get("gpus") or []

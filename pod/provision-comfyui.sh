@@ -48,10 +48,24 @@ cd /workspace/ComfyUI
 # >= 2.7 since 2026-10: ComfyUI pins comfy-kitchen, whose custom ops use list[int]
 # annotations torch 2.6 rejects ("infer_schema ... unsupported type list[int]").
 # This trio verified on an RTX 4090 pod (driver CUDA 13.2), 2026-10-20.
+# CUDA VARIANT BY ARCH: cu126 builds stop at Hopper, so a Blackwell card (compute capability
+# 10.x/12.x: B200, B300, RTX PRO 6000, 5090) gets cu130. TORCH_CU=<variant> overrides.
+# see: decisions/2026-12-07-blackwell-torch.md
+# --- torch cuda variant ---
+CC=$(nvidia-smi --query-gpu=compute_cap --format=csv,noheader 2>/dev/null | head -1 | tr -d ' ')
+case "${CC%%.*}" in
+  ''|*[!0-9]*) TCU=cu126; echo "!!! could not read compute capability ('$CC'); assuming cu126" ;;
+  *) if [ "${CC%%.*}" -ge 10 ]; then TCU=cu130; else TCU=cu126; fi ;;
+esac
+TCU="${TORCH_CU:-$TCU}"
+echo "gpu compute capability ${CC:-?} -> torch build $TCU"
+# --- end torch cuda variant ---
 echo "== torch trio (pinned after custom nodes) =="
 pip install -q torch==2.14.0 torchvision==0.29.1 torchaudio==2.11.0 \
-    --index-url https://download.pytorch.org/whl/cu126
-python3 - <<'PY'
+    --index-url "https://download.pytorch.org/whl/$TCU"
+# FATAL on failure: there is no set -e, and a torch that cannot run on this card must stop
+# the provision before 100+ GB of downloads, not surface later inside a workflow.
+python3 - <<'PY' || { echo "PROVISION_FAILED: torch check (see above)"; exit 1; }
 import sys, torch, torchvision, torchaudio   # all three MUST import or ComfyUI won't boot
 def cu(v):                                    # "2.6.0+cu124" -> "cu124"
     return v.split("+")[1] if "+" in v else "none"
@@ -61,6 +75,19 @@ bad = {cu(torch.__version__), cu(torchaudio.__version__), cu(torchvision.__versi
 assert len(bad) == 1, "CUDA VARIANT MISMATCH %s - a custom node re-resolved torch; re-pin the trio" % bad
 assert torch.cuda.is_available(), "CUDA not visible"
 print("cuda variants agree:", bad.pop(), "| gpu:", torch.cuda.get_device_name(0))
+# A build without kernels for this card imports fine and dies at the first kernel
+# ("no kernel image is available"), so prove the arch and launch one kernel HERE.
+# Torch's own kernels (the elementwise op) and cuBLAS (the matmul) ship separately; test both.
+major, minor = torch.cuda.get_device_capability(0)
+arch, archs = "sm_%d%d" % (major, minor), torch.cuda.get_arch_list()
+print("device", arch, "| build has", " ".join(archs))
+try:
+    x = torch.ones(64, 64, device="cuda", dtype=torch.bfloat16) * 2 - 1
+    ok = float((x @ x)[0, 0]) == 64.0
+except RuntimeError as e:
+    sys.exit("NO KERNELS FOR %s in this torch build (%s) - set TORCH_CU to a newer variant" % (arch, e))
+assert ok, "bf16 matmul on the GPU gave a wrong result"
+print("kernels run on", arch)
 import comfy_kitchen   # ComfyUI imports it at startup; a too-old torch fails HERE, loudly
 print("comfy_kitchen imports")
 PY
