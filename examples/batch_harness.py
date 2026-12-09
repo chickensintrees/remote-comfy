@@ -20,7 +20,7 @@ import argparse, copy, glob, json, os, sys, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path[:0] = [HERE, os.path.join(HERE, "..", "remote_comfy"), "/workspace"]
-from comfy_client import connect  # noqa: E402
+from comfy_client import connect, lint  # noqa: E402
 
 
 def apply(workflow, sets):
@@ -66,6 +66,11 @@ def main(argv=None):
                     uploaded[v] = c.upload(f)
                 sets[k] = uploaded[v]
         wf = apply(cache.setdefault(path, json.load(open(path))), sets)
+        problems = lint(wf)                         # found now, not after the GPU time is spent
+        if problems:
+            fails += 1
+            print("FAIL %s: %s" % (j["id"], "; ".join(problems)[:400]))
+            continue
         t0 = time.time()
         try:
             outs = c.run(wf, wait_min=a.wait_min)

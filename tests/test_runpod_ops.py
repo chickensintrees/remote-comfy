@@ -373,6 +373,150 @@ def version_checks():
           "README and the page state the pyproject version (%s)" % short)
 
 
+def bare_launches(text):
+    """Launch lines (`& disown`) that would hold an ssh channel open: missing redirects, or the
+    `cd dir && nohup ... & disown` form, which backgrounds the WHOLE && list in a subshell that
+    keeps stdout, redirects or not (2026-11-21 and again 2026-11-29: the call hung until killed)."""
+    bad = []
+    for line in text.replace("\\\n", " ").splitlines():
+        if "& disown" not in line:
+            continue
+        head = line.split("& disown")[0]
+        seg = head.split(";")[-1]
+        if not ("2>&1" in line and "</dev/null" in line) or ("&&" in seg and "nohup" in seg.split("&&")[-1]):
+            bad.append(line.strip()[:70])
+    return bad
+
+
+def round2_checks():
+    """Lessons from two image/video ingredient runs (2026-11-28/29), each one cost a rerun."""
+    import re
+    cc = load("comfy_client_r2", P("comfy_client.py"))
+
+    # LESSON: a SAM 3.1 text prompt without ":N" returns ONE object. Every per-frame "person"
+    # matte of 19 clips held one person and every screen mask one screen; all redone.
+    def sam(text, save="SaveMasks"):
+        g = {"1": {"class_type": "LoadImage", "inputs": {"image": "x.png"}},
+             "2": {"class_type": "CheckpointLoaderSimple", "inputs": {"ckpt_name": "sam3.1.safetensors"}},
+             "3": {"class_type": "CLIPTextEncode", "inputs": {"text": text, "clip": ["2", 1]}},
+             "4": {"class_type": "SAM3_Detect", "inputs": {"model": ["2", 0], "image": ["1", 0],
+                                                            "conditioning": ["3", 0]}}}
+        if save == "SaveMasks":
+            g["5"] = {"class_type": "SaveMasks", "inputs": {"mask": ["4", 0], "filename_prefix": "m"}}
+        else:
+            g["5"] = {"class_type": "MaskToImage", "inputs": {"mask": ["4", 0]}}
+            g["6"] = {"class_type": "SaveImage", "inputs": {"images": ["5", 0], "filename_prefix": "m"}}
+        return g
+    check(len(cc.lint(sam("person"))) == 1 and "ONE object" in cc.lint(sam("person"))[0],
+          "lint flags a SAM prompt with no :N count (it returns one object)")
+    check(cc.lint(sam("person:12, television screen:1")) == [],
+          "lint passes SAM prompts that carry a count, :1 included")
+    check("chair" in " ".join(cc.lint(sam("person:12, chair"))),
+          "lint names the one class in a list that lacks its count")
+    # LESSON: core SaveImage raises on an EMPTY mask batch (class not in the frame), and the
+    # error aborted the rest of the graph: a frame lost its depth map and cut-out with it.
+    check(any("SaveMasks" in p for p in cc.lint(sam("person:4", save="SaveImage"))),
+          "lint flags SAM masks routed through MaskToImage into core SaveImage")
+    check(cc.lint(json.load(open(os.path.join(ROOT, "examples", "workflows", "cutout_birefnet.json")))) == [],
+          "lint passes a plain non-SAM example graph")
+
+    # The harness refuses a flagged job BEFORE it reaches the GPU and counts it as a failure.
+    hx = load("batch_harness_r2", os.path.join(ROOT, "examples", "batch_harness.py"))
+    ran = []
+
+    class _Stub:
+        def __init__(self, *a):
+            pass
+        def wait_ready(self, *a, **k):
+            return True
+        def run(self, wf, **k):
+            ran.append(wf); return [("x.png", b"x")]
+    tj = tempfile.mkdtemp()
+    json.dump(sam("person"), open(os.path.join(tj, "g.json"), "w"))
+    json.dump([{"id": "bare", "workflow": "g.json"}], open(os.path.join(tj, "jobs.json"), "w"))
+    real, hx.connect = hx.connect, _Stub
+    try:
+        rc = hx.main(["--jobs", os.path.join(tj, "jobs.json"), "--out", os.path.join(tj, "out")])
+    finally:
+        hx.connect = real
+    check(rc == 1 and not ran, "harness fails a job whose graph lint flags, without running it")
+
+    # A graph that errors part-way still left some files; a runner that saw files and said "ok"
+    # hid a frame's lost depth map (2026-11-29). run() must raise on status error regardless.
+    c = cc.Comfy("http://127.0.0.1:9")
+    c.post = lambda path, body: {"prompt_id": "p1"}
+    c.get = lambda path, timeout=60: {"p1": {
+        "status": {"status_str": "error", "completed": False,
+                   "messages": [["execution_error", {"node_id": "143", "exception_message": "index 0 is out of bounds"}]]},
+        "outputs": {"5": {"images": [{"filename": "d.png", "subfolder": "", "type": "output"}]}}}}
+    real_sleep, cc.time.sleep = cc.time.sleep, (lambda s: None)
+    try:
+        c.run({"1": {}}, wait_min=0.05)
+        raised = False
+    except RuntimeError as e:
+        raised = "index 0" in str(e)
+    except Exception:
+        raised = False
+    finally:
+        cc.time.sleep = real_sleep
+    check(raised, "run() raises on a graph error even when some outputs were saved")
+
+    # The `&&` launch form is caught by the launch tripwire (proven able to fail on both forms).
+    check(bare_launches("cd /x && nohup setsid j > l 2>&1 </dev/null & disown") != []
+          and bare_launches("nohup setsid j & disown") != []
+          and bare_launches("nohup setsid j > l 2>&1 </dev/null & disown") == []
+          and bare_launches("cd /x; nohup setsid j > l 2>&1 </dev/null & disown") == [],
+          "launch tripwire flags `cd && nohup ... & disown` and missing redirects, passes the plain form")
+
+    # The save nodes (SaveImage16, SaveMasks) on a fake ComfyUI: numpy and PIL are optional here.
+    try:
+        import numpy as np
+        from PIL import Image
+    except ImportError:
+        print("  skip rc_save node checks (numpy/PIL not installed)")
+        return
+    import types
+    td = tempfile.mkdtemp()
+    counter = {"n": 0}
+
+    def gsp(prefix, out_dir, w, h):
+        counter["n"] += 1
+        return out_dir, prefix, 1, "", prefix
+    fp = types.ModuleType("folder_paths")
+    fp.get_output_directory = lambda: td
+    fp.get_save_image_path = gsp
+    old = sys.modules.get("folder_paths")
+    sys.modules["folder_paths"] = fp
+    try:
+        rs = load("rc_save", os.path.join(ROOT, "pod", "rc_nodes", "rc_save", "__init__.py"))
+    finally:
+        if old is None:
+            sys.modules.pop("folder_paths", None)
+        else:
+            sys.modules["folder_paths"] = old
+    sm, s16 = rs.SaveMasks(), rs.SaveImage16()
+    empty = sm.save(np.zeros((0, 4, 6), np.float32), "m")
+    check(empty == {"ui": {"images": []}} and not os.listdir(td),
+          "SaveMasks saves nothing for an empty batch instead of raising")
+    two = sm.save(np.stack([np.eye(4, 6), 1 - np.eye(4, 6)]).astype(np.float32), "m")
+    files = [os.path.join(td, i["filename"]) for i in two["ui"]["images"]]
+    check(len(files) == 2 and all(os.path.exists(f) for f in files)
+          and set(np.unique(np.asarray(Image.open(files[0])))) == {0, 255},
+          "SaveMasks writes one white-on-black PNG per mask")
+    grad = np.repeat(np.linspace(0, 1, 2000, dtype=np.float32)[None, :, None], 3, axis=2)[None]
+    d = s16.save(grad, "d")
+    a = np.asarray(Image.open(os.path.join(td, d["ui"]["images"][0]["filename"])))
+    check(a.dtype in (np.uint16, np.int32) and a.max() > 255 and len(np.unique(a)) > 1000,
+          "SaveImage16 keeps more than 8 bits of depth (a smooth ramp keeps >1000 levels)")
+    docs = "\n".join(io.open(os.path.join(ROOT, *d.split("/")), encoding="utf-8").read() for d in DOCS)
+    check(all(k in docs for k in ("WITHOUT `:N` RETURNS ONE OBJECT", "SaveMasks", "SaveImage16", "missing_node_type",
+                                  "STILL HOLDS THE SSH CHANNEL", "Pixal3D keeps the concept photo")),
+          "the round-2 traps (SAM counts, empty masks, 16-bit depth, late nodes, && launch, Pixal3D tilt) stay documented")
+    check("[ -d /workspace/rc_nodes ]" in io.open(P("provision-comfyui.sh"), encoding="utf-8").read()
+          and "pod/rc_nodes" in io.open(os.path.join(ROOT, "docs", "playbook.md"), encoding="utf-8").read(),
+          "provision installs pod/rc_nodes and the playbook pushes it")
+
+
 def main():
     au = load("autostop", P("autostop.py"))
     pod_ctl_src = io.open(P("pod_ctl.py"), encoding="utf-8").read()
@@ -1337,15 +1481,14 @@ def main():
                                if f.endswith((".md", ".sh", ".py"))] + ["skills/remote-comfy/SKILL.md"]
     for rel in shipped:
         text = io.open(os.path.join(ROOT, rel), encoding="utf-8").read().replace("\\\n", " ")
-        for i, line in enumerate(text.splitlines(), 1):
-            if "& disown" in line and not ("2>&1" in line and "</dev/null" in line):
-                bare.append("%s: %s" % (rel, line.strip()[:60]))
+        bare += ["%s: %s" % (rel, b) for b in bare_launches(text)]
     check(not bare, "every `& disown` launch redirects stdout, stderr and stdin off the ssh channel %s"
           % (bare[:4] or ""))
 
     cloud_checks()
     gallery_checks()
     version_checks()
+    round2_checks()
 
     print("\n%s" % ("FAILED: " + "; ".join(FAIL) if FAIL else "ALL PASS"))
     return 1 if FAIL else 0
