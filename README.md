@@ -104,6 +104,9 @@ whether every output folder has reached your machine.
 You pay for GPU-hours, so eight GPUs cost the same as one for the same work and finish
 sooner. [`docs/gpu-choice.md`](docs/gpu-choice.md) compares configurations by work per
 dollar, and `pod_ctl.py availability --min-vram <GB>` shows today's stock and prices.
+NVIDIA Blackwell GPUs (RTX PRO 6000, B200, B300, RTX 5090) work: the provisioner reads the
+card's compute capability and installs PyTorch's CUDA 13 build for them, CUDA 12.6 for older
+cards. First B300 results: https://billmoore.ai/remote-comfy/b300/
 
 [`docs/models.md`](docs/models.md) lists current open models for image, video, 3D, speech,
 music and utilities, with each one's licence, VRAM and the exact files ComfyUI loads. New
@@ -137,6 +140,7 @@ for each, and the shard-aware batch harness that runs them.
 ## Status and limits
 
 - This is version 0.2.
+- Blackwell GPUs are supported; the provisioner has been tested live on a B300.
 - The offline checks run in CI on Python 3.9 and 3.12 on every push. They need no
   network, GPU or API key.
 - Pods are rented on RunPod only. 3D runs on a pod.
