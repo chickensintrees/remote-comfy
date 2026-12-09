@@ -597,7 +597,7 @@ def main():
     try:
         pc.cmd_create(argparse.Namespace(name="n", image="img", gpu="NVIDIA L40S,NVIDIA A40", gpu_count=2,
                                          container_gb=30, volume_gb=120, network_volume=None,
-                                         ports="8188/http,22/tcp"))
+                                         ports="8188/http,22/tcp", dc="US-PA-1, US-CO-1"))
         pc.cmd_conn(argparse.Namespace(podId="newpod"))
     finally:
         sys.stdout = real_stdout
@@ -610,6 +610,8 @@ def main():
     check([c["gpu"]["id"] for c in creates] == ["NVIDIA L40S", "NVIDIA A40"],
           "create tries the next GPU type when one has no capacity (v2 takes one type per pod)")
     c = creates[-1] if creates else {}
+    check(c.get("dataCenterIds") == ["US-PA-1", "US-CO-1"],
+          "create --dc pins data centres (dataCenterIds): the scheduler re-drew the same 3 MB/s host twice")
     check(c.get("gpu") == {"id": "NVIDIA A40", "count": 2} and c.get("image") == "img"
           and c.get("disk") == 30 and c.get("ports") == ["8188/http", "22/tcp"]
           and c.get("startSsh") is True and c.get("cloud") == "SECURE"

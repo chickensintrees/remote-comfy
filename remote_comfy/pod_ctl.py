@@ -217,6 +217,8 @@ def cmd_create(a):
     body = {"name": a.name, "image": a.image, "gpu": {"id": None, "count": a.gpu_count},
             "disk": a.container_gb, "ports": [p.strip() for p in a.ports.split(",")],
             "cloud": "SECURE", "startSsh": True}
+    if getattr(a, "dc", None):  # pin data centres; verified live 2026-12-08 (landed in US-PA-1)
+        body["dataCenterIds"] = [d.strip() for d in a.dc.split(",") if d.strip()]
     if a.network_volume:
         body["mounts"] = {"network": [{"volumeId": a.network_volume, "path": "/workspace"}]}
     else:
@@ -254,6 +256,7 @@ def main():
     sc.add_argument("--volume-gb", type=int, default=120)
     sc.add_argument("--network-volume", default=None)
     sc.add_argument("--ports", default="8188/http,22/tcp")
+    sc.add_argument("--dc", default=None, help="data centre ids to allow, comma list (from availability)")
     sc.set_defaults(f=cmd_create)
     a = ap.parse_args()
     a.f(a)
