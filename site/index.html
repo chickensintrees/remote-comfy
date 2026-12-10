@@ -179,6 +179,7 @@ h2 { font-family: var(--display); font-weight: 200; font-size: clamp(34px, 5vw, 
 .band-it:hover img { outline: 2px solid var(--accent); outline-offset: 1px; }
 .band-it span { display: block; padding-top: 5px; font-size: 10.5px; letter-spacing: .1em; text-transform: uppercase; color: var(--ink-2); }
 .band-cap { margin-top: 8px; }
+.b300-wide { width: 100%; height: auto; display: block; border: 1px solid var(--ink); background: #000; }
 .cat-img { display: block; width: 100%; aspect-ratio: 3 / 2; object-fit: cover; border: 1px solid var(--ink); margin: 6px 0 8px; }
 .fig { border: 1px solid var(--ink); display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); }
 .fig li { list-style: none; position: relative; padding: 16px 18px 20px; border-left: 1px solid var(--ink); }
@@ -709,6 +710,9 @@ footer h2 { font-family: var(--mono); font-size: 11px; font-weight: 500; letter-
   <p class="figcap mono band-cap">From the batch, with depth and normal maps of the tram street.</p>
   <p class="figcap mono"><b class="caps">Fig. 3</b>&ensp;Wan 2.2 image-to-video at 480p, which needs 48 GB. Mid-2026 prices.</p>
   <p class="figcap mono"><b class="caps">Blackwell</b>&ensp;RTX PRO 6000, B200, B300 and RTX 5090 pods get PyTorch&#8217;s CUDA 13 build, picked from the card. One B300 has 288 GB: <a href="b300/">B300 results</a>.</p>
+  <div class="band b3" aria-label="Jobs run on one B300"><a class="band-it" href="b300/"><picture><source media="(prefers-reduced-motion: reduce)" srcset="media/b300/pan2-swimmer.jpg"><img src="media/b300/pan2-swimmer.webp" alt="A swimmer dives from a starting block and swims front crawl, filmed alongside" width="832" height="470" loading="lazy"></picture><span class="mono">PAN 2, 10 s clip &middot; B300 &middot; $1.79</span></a><a class="band-it" href="media/b300/3d-boots-trellis2-b300.jpg"><img src="media/b300/3d-boots-trellis2-b300.jpg" alt="A 3D model of leather work boots" width="560" height="560" loading="lazy"><span class="mono">TRELLIS.2 &middot; B300 &middot; 58&#8211;60 s</span></a><a class="band-it" href="media/b300/3d-teapot-pixal3d-b300.jpg"><img src="media/b300/3d-teapot-pixal3d-b300.jpg" alt="A 3D model of a celadon teapot" width="560" height="560" loading="lazy"><span class="mono">Pixal3D &middot; B300 &middot; 48 s</span></a></div>
+  <figure class="sub"><a href="media/b300/seedvr2-compare.jpg"><img class="b300-wide" src="media/b300/seedvr2-compare.jpg" alt="The same crop of a splash before and after upscaling: the upscaled side has crisper droplets" width="1600" height="451" loading="lazy"></a></figure>
+  <p class="figcap mono band-cap">SeedVR2 7B: a 241-frame clip upscaled to 2496&#215;1408 in one pass on one B300, $0.69. Before left, after right. The same 3D jobs took about three times longer on an L40S.</p>
 
   <div class="sub">
     <h3>The same batch on managed services</h3>
